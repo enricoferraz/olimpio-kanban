@@ -1,6 +1,25 @@
-# Troque pelo seu dominio (o DNS precisa apontar para a VM).
-# O Caddy obtem e renova o certificado HTTPS sozinho.
-kanban.seudominio.com.br {
-	encode gzip
-	reverse_proxy 127.0.0.1:8080
+# kanban.advs.ia.br -> Node em 127.0.0.1:8080
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
+kanban.advs.ia.br {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	log {
+		output file /var/log/caddy/kanban-access.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+		format console
+	}
+	# o Node le o IP real do primeiro item de X-Forwarded-For (TRUST_PROXY=1)
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Real-IP {remote_host}
+	}
 }

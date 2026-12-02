@@ -1,23 +1,43 @@
 [Unit]
 Description=Olimpio Kanban
-After=network.target
+Documentation=https://github.com/enricoferraz/olimpio-kanban
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=kanban
+Group=kanban
 WorkingDirectory=/opt/olimpio-kanban
-ExecStart=/usr/bin/node /opt/olimpio-kanban/server.js
-Environment=PORTA=8080
-Environment=HOST=127.0.0.1
-Environment=COOKIE_SEGURO=1
+EnvironmentFile=/etc/olimpio-kanban/kanban.env
+StateDirectory=olimpio-kanban
+StateDirectoryMode=0750
+ExecStart=/usr/local/bin/node /opt/olimpio-kanban/server.js
 Restart=on-failure
 RestartSec=3
-# endurecimento basico: o servico so escreve na propria pasta
+
+# endurecimento: o servico nao administra a maquina e so escreve no proprio estado
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/olimpio-kanban/dados
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
