@@ -44,6 +44,14 @@ node server.js
 
 Abra `http://127.0.0.1:8080` e entre com o administrador criado. O banco fica em `dados/kanban.db` (a pasta é criada sozinha e está no `.gitignore`).
 
+### Testes
+
+```bash
+node --test "test/*.test.js"
+```
+
+Os testes sobem o servidor em portas 8131-8133 com um banco temporário e conferem o `/healthz` e o limite de tentativas de login por IP real atrás do proxy.
+
 ## Configuração (variáveis de ambiente)
 
 | Variável | Padrão | Para que serve |
@@ -52,37 +60,53 @@ Abra `http://127.0.0.1:8080` e entre com o administrador criado. O banco fica em
 | `HOST` | `127.0.0.1` | Interface de rede. Deixe `127.0.0.1` atrás de um proxy reverso; use `0.0.0.0` só em rede confiável |
 | `DB_ARQUIVO` | `dados/kanban.db` | Caminho do arquivo SQLite |
 | `COOKIE_SEGURO` | (vazio) | `1` adiciona `Secure` ao cookie. Ligue quando o acesso for por HTTPS |
+| `TRUST_PROXY` | (vazio) | `1` faz o servidor ler o IP real do primeiro item de `X-Forwarded-For`. Ligue apenas quando houver um proxy reverso em `127.0.0.1` |
 | `SESSAO_DIAS` | `14` | Validade da sessão |
 
 ## Publicar numa VM (Linux)
 
 Roteiro testado com Ubuntu/Debian. Ajuste usuário e caminhos.
 
-1. Instale o Node.js LTS (pelo [site oficial](https://nodejs.org/) ou NodeSource) e crie um usuário de sistema:
+1. Instale o Node.js LTS. O `node:sqlite` exige **22.13 ou mais novo**; o exemplo abaixo usa o tarball oficial com conferência de checksum:
 
 ```bash
-sudo useradd --system --create-home --home-dir /opt/olimpio-kanban kanban
+cd /usr/local/src
+curl -fsSLO https://nodejs.org/dist/v24.14.0/node-v24.14.0-linux-x64.tar.xz
+curl -fsSLO https://nodejs.org/dist/v24.14.0/SHASUMS256.txt
+grep " node-v24.14.0-linux-x64.tar.xz$" SHASUMS256.txt | sha256sum -c -
+sudo tar -xJf node-v24.14.0-linux-x64.tar.xz -C /usr/local --strip-components=1 --no-same-owner
+node -v
 ```
 
-2. Copie o projeto para `/opt/olimpio-kanban` (git clone) e crie o primeiro administrador:
+2. Crie o usuário de sistema, copie o projeto para `/opt/olimpio-kanban` e crie o primeiro administrador:
 
 ```bash
+sudo useradd --system --create-home --home-dir /opt/olimpio-kanban --shell /usr/sbin/nologin kanban
+sudo -u kanban git -c core.autocrlf=false clone -b deploy/advs-kvm4 https://github.com/enricoferraz/olimpio-kanban.git /opt/olimpio-kanban
 sudo -u kanban node /opt/olimpio-kanban/server.js criar-admin
 ```
 
-3. Serviço systemd em `/etc/systemd/system/olimpio-kanban.service` (modelo em `deploy/olimpio-kanban.service`):
+3. Variáveis de ambiente em `/etc/olimpio-kanban/kanban.env` (modelo em `deploy/kanban.env.example`, sem segredo dentro). O banco fica em `/var/lib/olimpio-kanban/kanban.db`, criado pelo `StateDirectory` do serviço:
 
 ```bash
-sudo cp /opt/olimpio-kanban/deploy/olimpio-kanban.service /etc/systemd/system/
+sudo install -d -m 0755 /etc/olimpio-kanban
+sudo install -m 0600 -o root -g root /opt/olimpio-kanban/deploy/kanban.env.example /etc/olimpio-kanban/kanban.env
 ```
 
+4. Serviço systemd (modelo em `deploy/olimpio-kanban.service`, já endurecido com `ProtectSystem=strict`, `CapabilityBoundingSet=` e `StateDirectory`):
+
 ```bash
+sudo install -m 0644 /opt/olimpio-kanban/deploy/olimpio-kanban.service /etc/systemd/system/
+sudo systemctl daemon-reload
 sudo systemctl enable --now olimpio-kanban
 ```
 
-4. HTTPS com proxy reverso. O mais simples é o [Caddy](https://caddyserver.com/), que emite o certificado sozinho. Modelo em `deploy/Caddyfile`; troque o domínio e rode `sudo systemctl reload caddy`. Com HTTPS ativo, mantenha `COOKIE_SEGURO=1` no serviço.
+5. HTTPS com proxy reverso. O mais simples é o [Caddy](https://caddyserver.com/), que emite o certificado sozinho. Modelo em `deploy/Caddyfile` (HSTS, log próprio, sem `Server`); troque o domínio e rode `sudo systemctl reload caddy`. Com HTTPS ativo, mantenha `COOKIE_SEGURO=1` e, atrás do proxy, `TRUST_PROXY=1`.
 
-5. Firewall: libere só 80/443 (e SSH). A porta 8080 fica presa ao `127.0.0.1`.
+6. Firewall: libere só 80/443 (e SSH). A porta 8080 fica presa ao `127.0.0.1`.
+
+7. Backup diário: `deploy/kanban-backup.sh` grava em `/var/lib/olimpio-kanban/backups` e retém 14 dias. Agende em `/etc/cron.d` rodando como `kanban`.
+
 
 ### Backup
 
