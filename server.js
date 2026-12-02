@@ -32,6 +32,10 @@ const COOKIE_SEGURO = process.env.COOKIE_SEGURO === '1'; // ligar quando estiver
 const SESSAO_DIAS = parseInt(process.env.SESSAO_DIAS || '14', 10);
 const PUBLICO = path.join(__dirname, 'public');
 const COOKIE = 'ok_sessao';
+// Atras de um proxy reverso (Caddy) req.socket.remoteAddress e sempre 127.0.0.1,
+// o que faria o limite de tentativas de login virar um balde unico para todo mundo.
+// Com TRUST_PROXY=1 o IP real e o primeiro item de X-Forwarded-For.
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 
 // ── BANCO ──
 fs.mkdirSync(path.dirname(DB_ARQUIVO), { recursive: true });
@@ -153,6 +157,15 @@ function lerConfig(chave) {
   return r ? JSON.parse(r.valor) : null;
 }
 
+// IP do cliente para o limite de tentativas de login
+function ipDoCliente(req) {
+  if (TRUST_PROXY) {
+    const encaminhado = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (encaminhado) return encaminhado;
+  }
+  return req.socket.remoteAddress || '?';
+}
+
 // ── SESSAO ──
 function lerCookies(req) {
   const out = {};
@@ -197,7 +210,7 @@ function rota(metodo, padrao, fn, opcoes) {
 
 // Autenticacao
 rota('POST', '/api/login', (ctx) => {
-  const ip = ctx.req.socket.remoteAddress || '?';
+  const ip = ipDoCliente(ctx.req);
   checarTentativas(ip);
   const email = txt(ctx.corpo.email, 200, true, 'e-mail').toLowerCase();
   const senha = typeof ctx.corpo.senha === 'string' ? ctx.corpo.senha : '';
@@ -527,6 +540,11 @@ function iniciarServidor() {
     try { caminho = decodeURIComponent(new URL(req.url, 'http://x').pathname); }
     catch { res.writeHead(400); return res.end(); }
     try {
+      // usado por monitoramento: nao expoe dado nenhum e nao passa pela API
+      if (caminho === '/healthz') {
+        res.writeHead(200, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, CABECALHOS_SEGURANCA));
+        return res.end('{"ok":true}');
+      }
       if (caminho.startsWith('/api/')) await tratarApi(req, res, caminho);
       else servirArquivo(req, res, caminho);
     } catch (e) {
