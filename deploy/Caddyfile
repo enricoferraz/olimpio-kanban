@@ -19,7 +19,7 @@ kanban.advs.ia.br {
 		format console
 	}
 	# o Node le o IP real do primeiro item de X-Forwarded-For (TRUST_PROXY=1)
-	reverse_proxy 127.0.0.1:8080 {
+	reverse_proxy 127.0.0.1:47821 {
 		header_up X-Real-IP {remote_host}
 	}
 }
