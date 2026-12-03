@@ -460,6 +460,51 @@ rota('PUT', '/api/usuarios/:id', (ctx) => {
   return usuarioPublico(db.prepare('SELECT * FROM usuarios WHERE id = ?').get(id));
 }, { admin: true });
 
+// Convites: o administrador gera um link de uso unico e a propria pessoa escolhe a senha
+const CONVITE_DIAS = 7;
+const RE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+
+function conviteDoToken(token) {
+  const c = RE_TOKEN.test(String(token || ''))
+    ? db.prepare('SELECT * FROM convites WHERE token_hash = ? AND expira_em > ?').get(sha256(token), agora())
+    : null;
+  if (!c) falha(404, 'Convite inválido ou expirado.');
+  return c;
+}
+
+rota('POST', '/api/convites', (ctx) => {
+  const nome = txt(ctx.corpo.nome, 120, true, 'nome');
+  const email = txt(ctx.corpo.email, 200, true, 'e-mail').toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) falha(400, 'E-mail inválido.');
+  const sigla = txt(ctx.corpo.sigla, 4, true, 'sigla').toUpperCase();
+  checarEmailLivre(email);
+  const token = crypto.randomBytes(32).toString('base64url');
+  const expira = new Date(Date.now() + CONVITE_DIAS * 86400 * 1000).toISOString();
+  db.prepare('DELETE FROM convites WHERE expira_em <= ?').run(agora());
+  db.prepare(`INSERT INTO convites (token_hash, nome, email, sigla, expira_em, criado_por, criado_em)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(sha256(token), nome, email, sigla, expira, ctx.usuario.id, agora());
+  return { url: '/#/convite/' + token, expira_em: expira };
+}, { admin: true });
+
+rota('GET', '/api/convites/:token', (ctx) => {
+  const c = conviteDoToken(ctx.params.token);
+  return { nome: c.nome, email: c.email, sigla: c.sigla, expira_em: c.expira_em };
+}, { publica: true });
+
+rota('POST', '/api/convites/:token', (ctx) => {
+  const c = conviteDoToken(ctx.params.token);
+  const senha = typeof ctx.corpo.senha === 'string' ? ctx.corpo.senha : '';
+  if (senha.length < 8) falha(400, 'A senha precisa ter pelo menos 8 caracteres.');
+  checarEmailLivre(c.email);
+  const id = novoId();
+  transacao(() => {
+    db.prepare(`INSERT INTO usuarios (id, nome, email, sigla, senha_hash, admin, ativo, criado_em)
+      VALUES (?, ?, ?, ?, ?, 0, 1, ?)`).run(id, c.nome, c.email, c.sigla, hashSenha(senha), agora());
+    db.prepare('DELETE FROM convites WHERE token_hash = ?').run(c.token_hash);
+  });
+  return { usuario: usuarioPublico(db.prepare('SELECT * FROM usuarios WHERE id = ?').get(id)) };
+}, { publica: true });
+
 // ── SERVIDOR HTTP ──
 const TIPOS = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -505,7 +550,10 @@ async function tratarApi(req, res, caminho) {
   if (req.method !== 'GET' && req.headers['x-requested-with'] !== 'kanban') return responderJson(res, 403, { erro: 'Requisição recusada.' });
   const ctx = { req, res, params: {}, corpo: {}, usuario: null };
   const m = caminho.match(r.re);
-  r.chaves.forEach((k, i) => { ctx.params[k] = decodeURIComponent(m[i + 1]); });
+  r.chaves.forEach((k, i) => {
+    try { ctx.params[k] = decodeURIComponent(m[i + 1]); }
+    catch { falha(400, 'Identificador inválido.'); }
+  });
   if (!r.publica) {
     ctx.usuario = usuarioDaSessao(req);
     if (!ctx.usuario) return responderJson(res, 401, { erro: 'Faça login para continuar.' });

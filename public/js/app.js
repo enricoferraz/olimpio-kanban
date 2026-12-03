@@ -8,6 +8,7 @@ function rotaMarcar(aba){_abaAtual=aba;}
 function rotaCard(id){history.replaceState(null,"","#/card/"+encodeURIComponent(id));}
 function rotaFecharCard(){history.replaceState(null,"","#/"+_abaAtual);}
 function rotaIr(){
+  if(_tokenConvite()){renderConvite();return;}
   if(!eu)return;
   const partes=(location.hash||"").replace(/^#\/?/,"").split("/");
   const rota=partes[0]||"quadro";
@@ -82,7 +83,53 @@ async function carregar(){
     if(eu)app.innerHTML='<div class="carregando"><span>Não foi possível carregar os dados: '+escHTML(e.message)+'</span><button class="btn" onclick="carregar()">Tentar de novo</button></div>';
   }
 }
+// ── CONVITE (pagina publica, funciona sem sessao) ──
+function _tokenConvite(){
+  const m=(location.hash||"").match(/^#\/?convite\/([^/?#]+)/);
+  return m?decodeURIComponent(m[1]):"";
+}
+function _cartaoConvite(corpo){
+  const app=document.getElementById("app");app.className="modo-login";
+  document.getElementById("modal").innerHTML="";document.getElementById("dialogo").innerHTML="";
+  app.innerHTML='<div class="lg"><div class="lg-cartao"><div class="lg-marca">'+logoSVG("lg-logo")+'<b>Olimpio Kanban</b><small>Convite</small></div>'+corpo+'</div></div>';
+}
+function irParaLogin(){history.replaceState(null,"","#/");renderLogin();}
+function renderConvite(){
+  const token=_tokenConvite();
+  _cartaoConvite('<div class="lg-msg">Carregando convite...</div>');
+  const app=document.getElementById("app");
+  apiConviteInfo(token).then(c=>{
+    app.innerHTML='<div class="lg"><form class="lg-cartao" id="cv-form" onsubmit="return false" novalidate>'
+      +'<div class="lg-marca">'+logoSVG("lg-logo")+'<b>Olimpio Kanban</b><small>Convite</small></div>'
+      +'<div class="lg-msg">Convite para <b>'+escHTML(c.nome)+'</b> ('+escHTML(c.email)+', sigla '+escHTML(c.sigla)+'). Escolha a senha que você vai usar.</div>'
+      +'<div class="lg-msg erro" id="cv-erro" hidden></div>'
+      +'<div class="lg-campo"><label for="cv-senha">Senha (mínimo 8 caracteres)</label><input id="cv-senha" type="password" autocomplete="new-password" required/></div>'
+      +'<div class="lg-campo"><label for="cv-conf">Confirme a senha</label><input id="cv-conf" type="password" autocomplete="new-password" required/></div>'
+      +'<button type="submit" class="lg-entrar" id="cv-ok">Criar minha conta</button>'
+      +'</form></div>';
+    document.getElementById("cv-form").addEventListener("submit",async e=>{
+      e.preventDefault();
+      const senha=document.getElementById("cv-senha").value,conf=document.getElementById("cv-conf").value;
+      const erro=document.getElementById("cv-erro"),btn=document.getElementById("cv-ok");
+      const falhar=m=>{erro.textContent=m;erro.hidden=false;btn.disabled=false;btn.classList.remove("carregando");};
+      if(senha.length<8)return falhar("A senha precisa ter pelo menos 8 caracteres.");
+      if(senha!==conf)return falhar("A confirmação não bate com a senha.");
+      btn.disabled=true;btn.classList.add("carregando");
+      try{
+        await apiAceitarConvite(token,senha);
+        _cartaoConvite('<div class="lg-msg">Conta criada. Entre com o seu e-mail e a senha que você acabou de definir.</div>'
+          +'<button type="button" class="lg-entrar" onclick="irParaLogin()">Entrar</button>');
+      }catch(err){falhar(err.message);}
+    });
+    document.getElementById("cv-senha").focus();
+  }).catch(err=>{
+    _cartaoConvite('<div class="lg-msg erro">'+escHTML(err.message)+'</div>'
+      +'<button type="button" class="lg-entrar" onclick="irParaLogin()">Ir para o login</button>');
+  });
+}
+
 async function iniciar(){
+  if(_tokenConvite()){renderConvite();return;}
   let r=null;
   try{r=await apiSessao();}catch(_){}
   if(r&&r.usuario){eu=r.usuario;await carregar();}

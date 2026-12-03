@@ -81,3 +81,7 @@ async function apiExcluirSprint(id){
 // Usuarios (somente administrador)
 async function apiCriarUsuario(u){const r=await api("POST","/usuarios",u);usuarios.push(r);return r;}
 async function apiSalvarUsuario(u){const r=await api("PUT","/usuarios/"+encodeURIComponent(u.id),u);const i=usuarios.findIndex(x=>x.id===r.id);if(i>=0)usuarios[i]=r;return r;}
+// Convites: link de uso unico em que a pessoa escolhe a propria senha
+const apiCriarConvite=(u)=>api("POST","/convites",u);
+const apiConviteInfo=(token)=>api("GET","/convites/"+encodeURIComponent(token));
+const apiAceitarConvite=(token,senha)=>api("POST","/convites/"+encodeURIComponent(token),{senha});

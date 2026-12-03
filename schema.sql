@@ -100,3 +100,16 @@ CREATE TABLE IF NOT EXISTS comentarios (
   editado_em  TEXT
 );
 CREATE INDEX IF NOT EXISTS comentarios_card ON comentarios(card_id);
+
+-- Convites: link de uso unico em que a propria pessoa cria a conta e escolhe a senha.
+-- So o hash do token fica no banco; o token existe apenas no link entregue a pessoa.
+CREATE TABLE IF NOT EXISTS convites (
+  token_hash  TEXT PRIMARY KEY,
+  nome        TEXT NOT NULL,
+  email       TEXT NOT NULL,
+  sigla       TEXT NOT NULL,
+  expira_em   TEXT NOT NULL,
+  criado_por  TEXT REFERENCES usuarios(id) ON DELETE SET NULL,
+  criado_em   TEXT NOT NULL
+);
+

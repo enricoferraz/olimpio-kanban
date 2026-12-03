@@ -5,6 +5,7 @@ Quadro kanban para organizar rotinas de desenvolvimento de sistemas: projetos, s
 - **Sem dependências**: front-end em HTML, CSS e JavaScript puros; servidor em Node.js usando só módulos nativos (`node:http`, `node:sqlite`, `node:crypto`). Não há `npm install`, build nem framework.
 - **Um processo, um arquivo de banco**: o servidor entrega o site e a API; os dados ficam num único arquivo SQLite.
 - **Multiusuário com login**: senhas com hash `scrypt`, sessão em cookie `HttpOnly`/`SameSite=Strict`, administradores gerenciam os usuários.
+- **Convite por link**: o administrador gera um link de uso único, com prazo de 7 dias, e a própria pessoa define a senha ao abrir (nada de senha trafegando por chat ou e-mail).
 
 ## Funcionalidades
 
@@ -158,6 +159,7 @@ Todas as rotas ficam em `/api`, recebem e devolvem JSON e exigem sessão (exceto
 | `PUT/DELETE /api/tarefas/:id` | Subtarefas |
 | `POST /api/comentarios` · `PUT/DELETE /api/comentarios/:id` | Comentários |
 | `POST /api/usuarios` · `PUT /api/usuarios/:id` | Usuários (só administrador) |
+| `POST /api/convites` · `GET/POST /api/convites/:token` | Convite: link de uso único (7 dias) em que a pessoa cria a conta e escolhe a senha (criar é só administrador; abrir e aceitar é público) |
 
 ## Origem
 

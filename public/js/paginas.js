@@ -155,7 +155,7 @@ function renderUsuarios(){
     +'<td class="td-acoes"><button class="btn btn-sm btn-icone" title="Editar" aria-label="Editar usuário" onclick="editarUsuario(\''+u.id+'\')">'+ic("edit")+'</button></td></tr>'
   ).join("");
   _pagina("usuarios","Usuários","Todos os usuários ativos veem e editam o mesmo quadro. Administradores também gerenciam usuários.",
-    '<button class="btn btn-primario" onclick="editarUsuario()">'+ic("plus")+' Novo usuário</button>',
+    '<button class="btn" onclick="convidarUsuario()">'+ic("link")+' Convidar</button><button class="btn btn-primario" onclick="editarUsuario()">'+ic("plus")+' Novo usuário</button>',
     '<div class="tabela-box"><table class="tabela"><thead><tr><th>Nome</th><th>E-mail</th><th>Sigla</th><th>Perfil</th><th>Situação</th><th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>');
 }
 function editarUsuario(id){
@@ -173,6 +173,20 @@ function editarUsuario(id){
     else await apiCriarUsuario({nome:v.nome,email:v.email,sigla:v.sigla,senha:v.senha,admin:v.admin});
     if(u&&u.id===eu.id)Object.assign(eu,usuarioPorId(eu.id));
     renderUsuarios();toast("Usuário salvo");
+  });
+}
+
+// Convite: link de uso unico para a propria pessoa criar a conta e escolher a senha
+function convidarUsuario(){
+  dialogoForm("Convidar usuário",[
+    {id:"nome",rotulo:"Nome",valor:"",max:120},
+    {id:"email",rotulo:"E-mail (será o login da pessoa)",tipo:"email",valor:"",max:200,auto:"off"},
+    {id:"sigla",rotulo:"Sigla (até 4 letras)",valor:"",max:4},
+  ],"Gerar link",async v=>{
+    const r=await apiCriarConvite({nome:v.nome,email:v.email,sigla:v.sigla});
+    dialogoForm("Link do convite",[
+      {id:"link",rotulo:"Envie este link para a pessoa",valor:location.origin+r.url,max:400,dica:"Vale 7 dias e só funciona uma vez. A pessoa escolhe a senha ao abrir."},
+    ],"Copiar link",async v2=>{copiarTexto(v2.link,"Link copiado");renderUsuarios();});
   });
 }
 
