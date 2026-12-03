@@ -1,5 +1,8 @@
-# kanban.advs.ia.br -> Node em 127.0.0.1:8080
+# kanban.advs.ia.br -> Node em 127.0.0.1:47821
+# HTTPS fora da porta padrao (8443). A porta 80 fica aberta so para o desafio ACME
+# e para redirecionar para https://kanban.advs.ia.br:8443.
 {
+	https_port 8443
 	servers {
 		protocols h1 h2
 	}
@@ -8,7 +11,7 @@
 kanban.advs.ia.br {
 	encode zstd gzip
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		Strict-Transport-Security "max-age=31536000"
 		-Server
 	}
 	log {

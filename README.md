@@ -101,9 +101,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now olimpio-kanban
 ```
 
-5. HTTPS com proxy reverso. O mais simples é o [Caddy](https://caddyserver.com/), que emite o certificado sozinho. Modelo em `deploy/Caddyfile` (HSTS, log próprio, sem `Server`); troque o domínio e rode `sudo systemctl reload caddy`. Com HTTPS ativo, mantenha `COOKIE_SEGURO=1` e, atrás do proxy, `TRUST_PROXY=1`.
+5. HTTPS com proxy reverso. O mais simples é o [Caddy](https://caddyserver.com/), que emite o certificado sozinho. Modelo em `deploy/Caddyfile`: HSTS, log próprio, sem `Server`, HTTPS na **8443** (fora da porta padrão) e a 80 usada só para o desafio ACME e o redirecionamento. Com HTTPS ativo, mantenha `COOKIE_SEGURO=1` e, atrás do proxy, `TRUST_PROXY=1`.
 
-6. Firewall: libere só 80/443 (e SSH em porta alta). A porta da aplicação fica presa ao `127.0.0.1`; o modelo usa `47821`, fora das portas padrão.
+6. Firewall: libere 80 (ACME), 8443 (HTTPS) e SSH em porta alta. A porta da aplicação fica presa ao `127.0.0.1`; o modelo usa `47821`, fora das portas padrão. A 443 não é usada.
 
 7. Backup diário: `deploy/kanban-backup.sh` grava em `/var/lib/olimpio-kanban/backups` e retém 14 dias. Agende em `/etc/cron.d` rodando como `kanban`.
 
