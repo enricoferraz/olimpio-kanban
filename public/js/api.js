@@ -2,11 +2,15 @@
 // Todas as chamadas passam por api(). O cookie de sessao vai sozinho (HttpOnly);
 // o cabecalho X-Requested-With e exigido pelo servidor em toda alteracao (protecao contra CSRF).
 
+// O app pode rodar na raiz ou dentro de um caminho (ex.: https://advs.ia.br/kanban/).
+// A base sai da pasta do index, entao serve os dois casos sem configuracao.
+const BASE_APP=(()=>{const p=location.pathname||"/";return p.endsWith("/")?p:p.slice(0,p.lastIndexOf("/")+1);})();
+
 async function api(metodo,caminho,corpo){
   const opcoes={method:metodo,credentials:"same-origin",headers:{"X-Requested-With":"kanban"}};
   if(corpo!==undefined){opcoes.headers["Content-Type"]="application/json";opcoes.body=JSON.stringify(corpo);}
   let r;
-  try{r=await fetch("/api"+caminho,opcoes);}
+  try{r=await fetch(BASE_APP+"api"+caminho,opcoes);}
   catch(e){throw new Error("Sem conexão com o servidor");}
   const dados=await r.json().catch(()=>({}));
   if(r.status===401&&caminho!=="/login"&&caminho!=="/sessao"){sessaoExpirada();throw new Error("Sessão expirada");}
