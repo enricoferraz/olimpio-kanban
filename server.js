@@ -36,6 +36,9 @@ const COOKIE = 'ok_sessao';
 // o que faria o limite de tentativas de login virar um balde unico para todo mundo.
 // Com TRUST_PROXY=1 o IP real e o primeiro item de X-Forwarded-For.
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+// Endereco publico do app (ex.: https://advs.ia.br/kanban). Liga a conexao do Claude (OAuth + MCP em /mcp);
+// sem ela essas rotas nao existem.
+const URL_PUBLICA = (process.env.URL_PUBLICA || '').replace(/\/+$/, '');
 
 // ── BANCO ──
 fs.mkdirSync(path.dirname(DB_ARQUIVO), { recursive: true });
@@ -455,8 +458,12 @@ rota('PUT', '/api/usuarios/:id', (ctx) => {
     if (typeof c.senha !== 'string' || c.senha.length < 8) falha(400, 'A senha precisa ter pelo menos 8 caracteres.');
     db.prepare('UPDATE usuarios SET senha_hash = ? WHERE id = ?').run(hashSenha(c.senha), id);
     db.prepare('DELETE FROM sessoes WHERE usuario_id = ? AND usuario_id <> ?').run(id, ctx.usuario.id);
+    db.prepare('DELETE FROM conexoes WHERE usuario_id = ? AND usuario_id <> ?').run(id, ctx.usuario.id);
   }
-  if (!ativo) db.prepare('DELETE FROM sessoes WHERE usuario_id = ?').run(id);
+  if (!ativo) {
+    db.prepare('DELETE FROM sessoes WHERE usuario_id = ?').run(id);
+    db.prepare('DELETE FROM conexoes WHERE usuario_id = ?').run(id);
+  }
   return usuarioPublico(db.prepare('SELECT * FROM usuarios WHERE id = ?').get(id));
 }, { admin: true });
 
@@ -522,6 +529,320 @@ rota('POST', '/api/convites/:token', (ctx) => {
   return { usuario: usuarioPublico(db.prepare('SELECT * FROM usuarios WHERE id = ?').get(id)) };
 }, { publica: true });
 
+// ── OAUTH (conexao do Claude) ──
+// O Claude e um cliente OAuth 2.1 publico: registra-se sozinho (RFC 7591), a pessoa entra e aprova
+// em #/autorizar/ID e o Claude troca o codigo (PKCE S256) por tokens que so valem no /mcp.
+// Tudo isso so existe com URL_PUBLICA definida.
+const OAUTH_ESCOPO = 'kanban';
+const ACESSO_SEG = 3600;
+const REFRESH_DIAS = 30;
+const CALLBACK_CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
+const RE_DESAFIO = /^[A-Za-z0-9_-]{43}$/;          // SHA-256 em base64url sem preenchimento
+const RE_VERIFICADOR = /^[A-Za-z0-9._~-]{43,128}$/; // RFC 7636
+const emSegundos = (s) => new Date(Date.now() + s * 1000).toISOString();
+
+// Loopback (Claude Code): devolve host + caminho sem a porta, ou null se nao for loopback
+function chaveLoopback(uri) {
+  let u;
+  try { u = new URL(uri); } catch { return null; }
+  if (u.protocol !== 'http:' || (u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') || u.username || u.password || u.hash) return null;
+  return u.hostname + u.pathname + u.search;
+}
+// Retornos aceitos: o callback do Claude (web, desktop, celular) e loopback do Claude Code
+const redirectPermitido = (uri) => uri === CALLBACK_CLAUDE || chaveLoopback(uri) !== null;
+// Loopback casa sem olhar a porta (RFC 8252 7.3): o Claude Code usa uma porta nova a cada sessao
+function redirectCasa(registrados, uri) {
+  const chave = chaveLoopback(uri);
+  return registrados.some((r) => r === uri || (chave !== null && chaveLoopback(r) === chave));
+}
+
+function metadataRecurso() {
+  return {
+    resource: URL_PUBLICA + '/mcp', authorization_servers: [URL_PUBLICA], scopes_supported: [OAUTH_ESCOPO],
+    bearer_methods_supported: ['header'], resource_name: 'Olimpio Kanban',
+  };
+}
+function metadataAutorizacao() {
+  return {
+    issuer: URL_PUBLICA,
+    authorization_endpoint: URL_PUBLICA + '/oauth/authorize',
+    token_endpoint: URL_PUBLICA + '/oauth/token',
+    registration_endpoint: URL_PUBLICA + '/oauth/register',
+    response_types_supported: ['code'],
+    grant_types_supported: ['authorization_code', 'refresh_token'],
+    code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['none'],
+    scopes_supported: [OAUTH_ESCOPO],
+    authorization_response_iss_parameter_supported: true,
+  };
+}
+
+const erroOAuth = (res, status, codigo, descricao) => responderJson(res, status, { error: codigo, error_description: descricao });
+function paginaErro(res, status, msg) {
+  res.writeHead(status, Object.assign({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }, CABECALHOS_SEGURANCA));
+  res.end('<!doctype html><meta charset="utf-8"><title>Olimpio Kanban</title><p>' + msg + '</p>');
+}
+
+// Registro dinamico: limite por IP e por dia para o endpoint publico nao encher o banco
+const registros = new Map();
+function oauthRegistrar(req, res, corpo) {
+  const ip = ipDoCliente(req);
+  const r = registros.get(ip);
+  if (r && Date.now() - r.desde < 3600 * 1000 && r.n >= 20) return erroOAuth(res, 429, 'too_many_requests', 'Muitos registros. Tente mais tarde.');
+  if (db.prepare('SELECT COUNT(*) AS n FROM oauth_clientes WHERE criado_em > ?').get(emSegundos(-86400)).n >= 200) {
+    return erroOAuth(res, 429, 'too_many_requests', 'Muitos registros hoje. Tente amanhã.');
+  }
+  const uris = corpo.redirect_uris;
+  if (!Array.isArray(uris) || !uris.length || uris.length > 5) return erroOAuth(res, 400, 'invalid_redirect_uri', 'Informe de 1 a 5 redirect_uris.');
+  if (!uris.every((u) => typeof u === 'string' && u.length <= 500 && redirectPermitido(u))) {
+    return erroOAuth(res, 400, 'invalid_redirect_uri', 'Somente o callback do Claude ou loopback (localhost, 127.0.0.1) são aceitos.');
+  }
+  const nome = (typeof corpo.client_name === 'string' && corpo.client_name.trim().slice(0, 100)) || 'Cliente MCP';
+  const clientId = crypto.randomBytes(18).toString('base64url');
+  db.prepare('INSERT INTO oauth_clientes (client_id, nome, redirect_uris, criado_em) VALUES (?, ?, ?, ?)')
+    .run(clientId, nome, JSON.stringify(uris), agora());
+  if (!r || Date.now() - r.desde >= 3600 * 1000) registros.set(ip, { n: 1, desde: Date.now() });
+  else r.n++;
+  // cliente publico: o metodo pedido e ignorado e vale o que esta na resposta (RFC 7591 3.2.1)
+  responderJson(res, 201, {
+    client_id: clientId, client_id_issued_at: Math.floor(Date.now() / 1000), client_name: nome, redirect_uris: uris,
+    grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none',
+  });
+}
+
+// Pedido de autorizacao validado, a espera do consentimento na tela (memoria; some em 10 minutos)
+const pedidos = new Map();
+function oauthAutorizar(res, p) {
+  const cliente = p.client_id ? db.prepare('SELECT * FROM oauth_clientes WHERE client_id = ?').get(p.client_id) : null;
+  if (!cliente || !p.redirect_uri || !redirectCasa(jsonLista(cliente.redirect_uris), p.redirect_uri)) {
+    // sem cliente ou retorno confiavel nao se redireciona para lugar nenhum
+    return paginaErro(res, 400, 'Pedido de autorização inválido: cliente ou endereço de retorno não reconhecido. Volte ao Claude e conecte de novo.');
+  }
+  const voltar = (erro, descricao) => {
+    const u = new URL(p.redirect_uri);
+    u.searchParams.set('error', erro);
+    if (descricao) u.searchParams.set('error_description', descricao);
+    if (p.state) u.searchParams.set('state', p.state);
+    u.searchParams.set('iss', URL_PUBLICA);
+    res.writeHead(302, { Location: u.toString(), 'Cache-Control': 'no-store' });
+    res.end();
+  };
+  if (p.response_type !== 'code') return voltar('unsupported_response_type');
+  if (p.code_challenge_method !== 'S256' || !RE_DESAFIO.test(p.code_challenge || '')) return voltar('invalid_request', 'PKCE S256 obrigatório.');
+  if (p.resource && p.resource !== URL_PUBLICA + '/mcp') return voltar('invalid_target', 'Recurso desconhecido.');
+  if ((p.state || '').length > 1000) return voltar('invalid_request', 'state longo demais.');
+  for (const [k, v] of pedidos) if (v.expira < Date.now()) pedidos.delete(k);
+  if (pedidos.size > 1000) return paginaErro(res, 503, 'Muitos pedidos em andamento. Tente de novo em alguns minutos.');
+  const id = crypto.randomBytes(16).toString('base64url');
+  pedidos.set(id, {
+    client_id: cliente.client_id, nome: cliente.nome, redirect_uri: p.redirect_uri,
+    desafio: p.code_challenge, state: p.state || '', expira: Date.now() + 10 * 60 * 1000,
+  });
+  // login e consentimento ficam no app: o fetch da propria pagina leva o cookie SameSite=Strict
+  res.writeHead(302, { Location: URL_PUBLICA + '/#/autorizar/' + id, 'Cache-Control': 'no-store' });
+  res.end();
+}
+
+function pedidoValido(id) {
+  const p = pedidos.get(id);
+  if (!p || p.expira < Date.now()) {
+    pedidos.delete(id);
+    falha(404, 'Pedido de autorização inválido ou expirado. Volte ao Claude e conecte de novo.');
+  }
+  return p;
+}
+rota('GET', '/api/oauth/pedidos/:id', (ctx) => {
+  const p = pedidoValido(ctx.params.id);
+  return { cliente: p.nome, destino: new URL(p.redirect_uri).host, local: chaveLoopback(p.redirect_uri) !== null };
+});
+rota('POST', '/api/oauth/pedidos/:id', (ctx) => {
+  const p = pedidoValido(ctx.params.id);
+  pedidos.delete(ctx.params.id);
+  const u = new URL(p.redirect_uri);
+  if (ctx.corpo.aprovar === true) {
+    const codigo = crypto.randomBytes(32).toString('base64url');
+    db.prepare(`INSERT INTO oauth_codigos (codigo_hash, usuario_id, client_id, redirect_uri, desafio, expira_em)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(sha256(codigo), ctx.usuario.id, p.client_id, p.redirect_uri, p.desafio, emSegundos(300));
+    u.searchParams.set('code', codigo);
+  } else u.searchParams.set('error', 'access_denied');
+  if (p.state) u.searchParams.set('state', p.state);
+  u.searchParams.set('iss', URL_PUBLICA);
+  return { redirect: u.toString() };
+});
+
+function emitirTokens(conexaoId) {
+  const acesso = crypto.randomBytes(32).toString('base64url');
+  const refresh = crypto.randomBytes(32).toString('base64url');
+  const ins = db.prepare('INSERT INTO oauth_tokens (token_hash, conexao_id, tipo, expira_em) VALUES (?, ?, ?, ?)');
+  ins.run(sha256(acesso), conexaoId, 'acesso', emSegundos(ACESSO_SEG));
+  ins.run(sha256(refresh), conexaoId, 'refresh', emSegundos(REFRESH_DIAS * 86400));
+  return { access_token: acesso, token_type: 'Bearer', expires_in: ACESSO_SEG, refresh_token: refresh, scope: OAUTH_ESCOPO };
+}
+// client_id no corpo (cliente publico) ou, se o cliente insistir, em HTTP Basic
+function clienteDoToken(req, corpo) {
+  if (typeof corpo.client_id === 'string') return corpo.client_id;
+  const m = /^Basic\s+(\S+)$/i.exec(String(req.headers.authorization || ''));
+  if (!m) return '';
+  try { return decodeURIComponent(Buffer.from(m[1], 'base64').toString('utf8').split(':')[0]); } catch { return ''; }
+}
+function oauthToken(req, res, corpo) {
+  const s = (k) => (typeof corpo[k] === 'string' ? corpo[k] : '');
+  const clientId = clienteDoToken(req, corpo);
+  if (s('grant_type') === 'authorization_code') {
+    const c = s('code') ? db.prepare('SELECT * FROM oauth_codigos WHERE codigo_hash = ?').get(sha256(s('code'))) : null;
+    if (c) db.prepare('DELETE FROM oauth_codigos WHERE codigo_hash = ?').run(c.codigo_hash); // uso unico, mesmo se falhar abaixo
+    if (!c || c.expira_em <= agora() || c.client_id !== clientId || c.redirect_uri !== s('redirect_uri')) {
+      return erroOAuth(res, 400, 'invalid_grant', 'Código inválido, expirado ou de outro cliente.');
+    }
+    const verificador = s('code_verifier');
+    if (!RE_VERIFICADOR.test(verificador) || crypto.createHash('sha256').update(verificador).digest('base64url') !== c.desafio) {
+      return erroOAuth(res, 400, 'invalid_grant', 'code_verifier não confere.');
+    }
+    if (!db.prepare('SELECT 1 FROM usuarios WHERE id = ? AND ativo = 1').get(c.usuario_id)) return erroOAuth(res, 400, 'invalid_grant', 'Usuário inativo.');
+    const id = novoId();
+    return responderJson(res, 200, transacao(() => {
+      db.prepare('INSERT INTO conexoes (id, usuario_id, client_id, criado_em) VALUES (?, ?, ?, ?)').run(id, c.usuario_id, c.client_id, agora());
+      return emitirTokens(id);
+    }));
+  }
+  if (s('grant_type') === 'refresh_token') {
+    const t = db.prepare(`SELECT t.conexao_id, x.client_id FROM oauth_tokens t
+      JOIN conexoes x ON x.id = t.conexao_id JOIN usuarios u ON u.id = x.usuario_id
+      WHERE t.token_hash = ? AND t.tipo = 'refresh' AND t.expira_em > ? AND u.ativo = 1`).get(sha256(s('refresh_token')), agora());
+    if (!t || t.client_id !== clientId) return erroOAuth(res, 400, 'invalid_grant', 'Refresh token inválido ou expirado.');
+    // rotacao: o par antigo inteiro deixa de valer
+    return responderJson(res, 200, transacao(() => {
+      db.prepare('DELETE FROM oauth_tokens WHERE conexao_id = ?').run(t.conexao_id);
+      return emitirTokens(t.conexao_id);
+    }));
+  }
+  return erroOAuth(res, 400, 'unsupported_grant_type', 'Use authorization_code ou refresh_token.');
+}
+
+// Conexoes da propria pessoa (pagina "Conectar ao Claude")
+rota('GET', '/api/conexoes', (ctx) => ({
+  conexoes: db.prepare(`SELECT x.id, c.nome AS cliente, x.criado_em, x.ultimo_uso_em FROM conexoes x
+    JOIN oauth_clientes c ON c.client_id = x.client_id WHERE x.usuario_id = ? ORDER BY x.criado_em DESC`).all(ctx.usuario.id),
+}));
+rota('DELETE', '/api/conexoes/:id', (ctx) => {
+  db.prepare('DELETE FROM conexoes WHERE id = ? AND usuario_id = ?').run(idValido(ctx.params.id), ctx.usuario.id);
+  return { ok: true };
+});
+
+// Limpeza: codigos e tokens vencidos e conexoes que ficaram sem token. Os clientes ficam:
+// o Claude guarda o client_id e o reaproveita ao reconectar.
+setInterval(() => {
+  const t = agora();
+  db.prepare('DELETE FROM oauth_codigos WHERE expira_em <= ?').run(t);
+  db.prepare('DELETE FROM oauth_tokens WHERE expira_em <= ?').run(t);
+  db.prepare('DELETE FROM conexoes WHERE id NOT IN (SELECT conexao_id FROM oauth_tokens)').run();
+  for (const [k, p] of pedidos) if (p.expira < Date.now()) pedidos.delete(k);
+  for (const [k, r] of registros) if (Date.now() - r.desde > 3600 * 1000) registros.delete(k);
+}, 3600 * 1000).unref();
+
+// ── MCP (Streamable HTTP, sem estado; so aceita Bearer, nunca o cookie da tela) ──
+const { ferramentas } = require('./mcp-ferramentas');
+const VERSOES_MCP = ['2025-11-25', '2025-06-18', '2025-03-26'];
+
+function usuarioDoToken(req) {
+  const m = /^Bearer\s+([A-Za-z0-9_-]{20,200})$/i.exec(String(req.headers.authorization || ''));
+  if (!m) return null;
+  const u = db.prepare(`SELECT u.*, x.id AS conexao_id FROM oauth_tokens t
+    JOIN conexoes x ON x.id = t.conexao_id JOIN usuarios u ON u.id = x.usuario_id
+    WHERE t.token_hash = ? AND t.tipo = 'acesso' AND t.expira_em > ? AND u.ativo = 1`).get(sha256(m[1]), agora());
+  if (u) db.prepare('UPDATE conexoes SET ultimo_uso_em = ? WHERE id = ?').run(agora(), u.conexao_id);
+  return u || null;
+}
+
+// As ferramentas passam pelas mesmas rotas da tela: mesma validacao e mesmas regras de autoria.
+// Rotas publicas (login, convites) e de administrador ficam fora do alcance do Claude.
+function chamarRota(metodo, caminho, corpo, usuario) {
+  const r = rotas.find((x) => x.metodo === metodo && x.re.test(caminho));
+  if (!r || r.publica || r.admin) falha(404, 'Operação indisponível.');
+  const m = caminho.match(r.re);
+  const params = {};
+  r.chaves.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
+  return r.fn({ req: null, res: null, params, corpo: corpo || {}, usuario });
+}
+
+function instrucoesMcp(u) {
+  return 'Quadro kanban do Olimpio Kanban. Chame ver_quadro primeiro para conhecer colunas, projetos, sprints, '
+    + 'etiquetas e usuários (e seus ids). Datas no formato AAAA-MM-DD. Tudo o que você criar ou alterar fica '
+    + 'registrado em nome de ' + u.nome + ' (' + u.sigla + '). Exclusões são permanentes: prefira arquivar cards.';
+}
+
+async function tratarMcp(req, res) {
+  if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }); return res.end(); }
+  const usuario = usuarioDoToken(req);
+  if (!usuario) {
+    let desafio = 'Bearer resource_metadata="' + URL_PUBLICA + '/.well-known/oauth-protected-resource", scope="' + OAUTH_ESCOPO + '"';
+    if (req.headers.authorization) desafio += ', error="invalid_token"';
+    res.setHeader('WWW-Authenticate', desafio);
+    return erroOAuth(res, 401, 'invalid_token', 'Conecte o Claude ao kanban para continuar.');
+  }
+  const rpc = (id, chave, valor) => responderJson(res, 200, { jsonrpc: '2.0', id, [chave]: valor });
+  let msg;
+  try { msg = await lerCorpo(req); } catch (e) {
+    if (e.status === 413) throw e;
+    return rpc(null, 'error', { code: -32700, message: 'Parse error' });
+  }
+  if (Array.isArray(msg) || msg.jsonrpc !== '2.0') return rpc(null, 'error', { code: -32600, message: 'Invalid Request' });
+  // notificacoes e respostas do cliente nao tem resposta
+  if (msg.id === undefined || msg.id === null || typeof msg.method !== 'string') { res.writeHead(202); return res.end(); }
+  const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
+
+  if (msg.method === 'initialize') {
+    return rpc(msg.id, 'result', {
+      protocolVersion: VERSOES_MCP.includes(params.protocolVersion) ? params.protocolVersion : VERSOES_MCP[0],
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: 'olimpio-kanban', title: 'Olimpio Kanban', version: '1.0.0' },
+      instructions: instrucoesMcp(usuario),
+    });
+  }
+  if (msg.method === 'ping') return rpc(msg.id, 'result', {});
+  if (msg.method === 'tools/list') {
+    return rpc(msg.id, 'result', {
+      tools: ferramentas.map((f) => ({ name: f.name, title: f.title, description: f.description, inputSchema: f.inputSchema, annotations: f.annotations })),
+    });
+  }
+  if (msg.method === 'tools/call') {
+    const f = ferramentas.find((x) => x.name === params.name);
+    if (!f) return rpc(msg.id, 'error', { code: -32602, message: 'Ferramenta desconhecida: ' + String(params.name) });
+    const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
+    const ctx = { api: (metodo, caminho, corpo) => chamarRota(metodo, caminho, corpo, usuario), eu: usuario, novoId, falha };
+    let texto, erro = false;
+    try { texto = JSON.stringify(f.executar(args, ctx), null, 1); } catch (e) {
+      erro = true;
+      // erro de validacao volta para o Claude corrigir a chamada; o resto vai para o log
+      if (e instanceof ErroHttp) texto = e.message;
+      else { console.error(new Date().toISOString(), 'MCP', f.name, e); texto = 'Erro interno no servidor.'; }
+    }
+    return rpc(msg.id, 'result', { content: [{ type: 'text', text: texto }], isError: erro });
+  }
+  return rpc(msg.id, 'error', { code: -32601, message: 'Method not found' });
+}
+
+// Despacha descoberta, OAuth e MCP. Devolve true quando a requisicao era daqui.
+async function tratarOAuth(req, res, caminho) {
+  const so = (metodo) => { if (req.method === metodo) return true; res.writeHead(405, { Allow: metodo }); res.end(); return false; };
+  if (caminho === '/mcp') { await tratarMcp(req, res); return true; }
+  if (caminho === '/.well-known/oauth-protected-resource' || caminho === '/.well-known/oauth-protected-resource/mcp') {
+    if (so('GET')) responderJson(res, 200, metadataRecurso());
+    return true;
+  }
+  if (caminho === '/.well-known/oauth-authorization-server' || caminho === '/.well-known/openid-configuration') {
+    if (so('GET')) responderJson(res, 200, metadataAutorizacao());
+    return true;
+  }
+  if (caminho === '/oauth/register') { if (so('POST')) oauthRegistrar(req, res, await lerCorpo(req)); return true; }
+  if (caminho === '/oauth/authorize') {
+    if (so('GET')) oauthAutorizar(res, Object.fromEntries(new URL(req.url, 'http://x').searchParams));
+    return true;
+  }
+  if (caminho === '/oauth/token') { if (so('POST')) oauthToken(req, res, await lerCorpo(req)); return true; }
+  return false;
+}
+
 // ── SERVIDOR HTTP ──
 const TIPOS = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -552,7 +873,10 @@ function lerCorpo(req) {
     });
     req.on('end', () => {
       if (!partes.length) return ok({});
-      try { const v = JSON.parse(Buffer.concat(partes).toString('utf8')); ok(v && typeof v === 'object' ? v : {}); }
+      const texto = Buffer.concat(partes).toString('utf8');
+      // o /oauth/token chega como formulario (RFC 6749); o resto e JSON
+      if (/^application\/x-www-form-urlencoded/i.test(req.headers['content-type'] || '')) return ok(Object.fromEntries(new URLSearchParams(texto)));
+      try { const v = JSON.parse(texto); ok(v && typeof v === 'object' ? v : {}); }
       catch { erro(new ErroHttp(400, 'JSON inválido.')); }
     });
     req.on('error', erro);
@@ -610,6 +934,7 @@ function iniciarServidor() {
         res.writeHead(200, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, CABECALHOS_SEGURANCA));
         return res.end('{"ok":true}');
       }
+      if (URL_PUBLICA && await tratarOAuth(req, res, caminho)) return;
       if (caminho.startsWith('/api/')) await tratarApi(req, res, caminho);
       else servirArquivo(req, res, caminho);
     } catch (e) {

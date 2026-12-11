@@ -113,3 +113,38 @@ CREATE TABLE IF NOT EXISTS convites (
   criado_em   TEXT NOT NULL
 );
 
+-- Conexao do Claude (MCP em /mcp) por OAuth. Os clientes vem do registro dinamico (RFC 7591).
+CREATE TABLE IF NOT EXISTS oauth_clientes (
+  client_id      TEXT PRIMARY KEY,
+  nome           TEXT NOT NULL,
+  redirect_uris  TEXT NOT NULL,
+  criado_em      TEXT NOT NULL
+);
+
+-- Uma conexao = um usuario autorizou um cliente. Revogar e apagar a linha: os tokens caem junto.
+CREATE TABLE IF NOT EXISTS conexoes (
+  id             TEXT PRIMARY KEY,
+  usuario_id     TEXT NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  client_id      TEXT NOT NULL REFERENCES oauth_clientes(client_id) ON DELETE CASCADE,
+  criado_em      TEXT NOT NULL,
+  ultimo_uso_em  TEXT
+);
+
+-- Codigo de autorizacao: 5 minutos e uso unico. So o hash fica no banco.
+CREATE TABLE IF NOT EXISTS oauth_codigos (
+  codigo_hash   TEXT PRIMARY KEY,
+  usuario_id    TEXT NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  client_id     TEXT NOT NULL REFERENCES oauth_clientes(client_id) ON DELETE CASCADE,
+  redirect_uri  TEXT NOT NULL,
+  desafio       TEXT NOT NULL,
+  expira_em     TEXT NOT NULL
+);
+
+-- tipo: acesso | refresh. So o hash fica no banco.
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  token_hash  TEXT PRIMARY KEY,
+  conexao_id  TEXT NOT NULL REFERENCES conexoes(id) ON DELETE CASCADE,
+  tipo        TEXT NOT NULL,
+  expira_em   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS oauth_tokens_conexao ON oauth_tokens(conexao_id);
