@@ -93,7 +93,12 @@ function _cartaoConvite(corpo){
   document.getElementById("modal").innerHTML="";document.getElementById("dialogo").innerHTML="";
   app.innerHTML='<div class="lg"><div class="lg-cartao"><div class="lg-marca">'+logoSVG("lg-logo")+'<b>Olimpio Kanban</b><small>Convite</small></div>'+corpo+'</div></div>';
 }
-function irParaLogin(){history.replaceState(null,"","#/");renderLogin();}
+function irParaLogin(msg){history.replaceState(null,"","#/");renderLogin(typeof msg==="string"?msg:undefined);}
+// Campo travado pelo convite vira texto fixo; campo livre vira input
+function _campoConvite(id,rotulo,c,tipo,max,auto){
+  if(!c.livres[id])return '<div class="lg-campo"><label>'+escHTML(rotulo)+'</label><div>'+escHTML(c[id])+'</div></div>';
+  return '<div class="lg-campo"><label for="cv-'+id+'">'+escHTML(rotulo)+'</label><input id="cv-'+id+'" type="'+tipo+'" maxlength="'+max+'" autocomplete="'+auto+'" required/></div>';
+}
 function renderConvite(){
   const token=_tokenConvite();
   _cartaoConvite('<div class="lg-msg">Carregando convite...</div>');
@@ -101,8 +106,11 @@ function renderConvite(){
   apiConviteInfo(token).then(c=>{
     app.innerHTML='<div class="lg"><form class="lg-cartao" id="cv-form" onsubmit="return false" novalidate>'
       +'<div class="lg-marca">'+logoSVG("lg-logo")+'<b>Olimpio Kanban</b><small>Convite</small></div>'
-      +'<div class="lg-msg">Convite para <b>'+escHTML(c.nome)+'</b> ('+escHTML(c.email)+', sigla '+escHTML(c.sigla)+'). Escolha a senha que você vai usar.</div>'
+      +'<div class="lg-msg">Crie a sua conta. '+(c.livres.nome||c.livres.email||c.livres.sigla?'Preencha os dados abaixo e escolha':'Escolha')+' a senha que você vai usar.</div>'
       +'<div class="lg-msg erro" id="cv-erro" hidden></div>'
+      +_campoConvite("nome","Nome",c,"text",120,"name")
+      +_campoConvite("email","E-mail (será o seu login)",c,"email",200,"username")
+      +_campoConvite("sigla","Sigla (até 4 letras)",c,"text",4,"off")
       +'<div class="lg-campo"><label for="cv-senha">Senha (mínimo 8 caracteres)</label><input id="cv-senha" type="password" autocomplete="new-password" required/></div>'
       +'<div class="lg-campo"><label for="cv-conf">Confirme a senha</label><input id="cv-conf" type="password" autocomplete="new-password" required/></div>'
       +'<button type="submit" class="lg-entrar" id="cv-ok">Criar minha conta</button>'
@@ -112,16 +120,27 @@ function renderConvite(){
       const senha=document.getElementById("cv-senha").value,conf=document.getElementById("cv-conf").value;
       const erro=document.getElementById("cv-erro"),btn=document.getElementById("cv-ok");
       const falhar=m=>{erro.textContent=m;erro.hidden=false;btn.disabled=false;btn.classList.remove("carregando");};
+      const dados={senha};
+      for(const k of ["nome","email","sigla"]){
+        if(!c.livres[k])continue;
+        dados[k]=document.getElementById("cv-"+k).value.trim();
+      }
+      if(c.livres.nome&&!dados.nome)return falhar("Informe o seu nome.");
+      if(c.livres.email){
+        if(!dados.email)return falhar("Informe o seu e-mail.");
+        if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(dados.email))return falhar("E-mail inválido.");
+      }
+      if(c.livres.sigla&&!dados.sigla)return falhar("Informe a sua sigla.");
       if(senha.length<8)return falhar("A senha precisa ter pelo menos 8 caracteres.");
       if(senha!==conf)return falhar("A confirmação não bate com a senha.");
       btn.disabled=true;btn.classList.add("carregando");
       try{
-        await apiAceitarConvite(token,senha);
-        _cartaoConvite('<div class="lg-msg">Conta criada. Entre com o seu e-mail e a senha que você acabou de definir.</div>'
-          +'<button type="button" class="lg-entrar" onclick="irParaLogin()">Entrar</button>');
+        const r=await apiAceitarConvite(token,dados);
+        try{localStorage.setItem("ok_email",r.usuario.email);}catch(_){}
+        irParaLogin("Conta criada. Entre com o seu e-mail e a senha que você acabou de definir.");
       }catch(err){falhar(err.message);}
     });
-    document.getElementById("cv-senha").focus();
+    const primeiro=document.querySelector("#cv-form input:not([disabled])");if(primeiro)primeiro.focus();
   }).catch(err=>{
     _cartaoConvite('<div class="lg-msg erro">'+escHTML(err.message)+'</div>'
       +'<button type="button" class="lg-entrar" onclick="irParaLogin()">Ir para o login</button>');

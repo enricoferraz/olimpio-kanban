@@ -95,3 +95,71 @@ test('convite nao aceita e-mail ja cadastrado e token invalido da 404', async ()
     assert.strictEqual(lixo.status, 400); // codificacao invalida na URL
   } finally { s.proc.kill(); }
 });
+
+const post = (url, corpo) => fetch(url, { method: 'POST', headers: CAB, body: JSON.stringify(corpo) });
+
+test('convite em branco: a pessoa informa nome, e-mail e sigla e consegue logar', async () => {
+  const s = await subirServidor(criarBanco(), 8144, {});
+  try {
+    const admin = await entrar(s.base);
+    const criado = await criarConvite(s.base, admin, {});
+    assert.strictEqual(criado.status, 200);
+    const caminho = criado.corpo.url.replace('/#/convite/', '/api/convites/');
+    const info = await (await fetch(s.base + caminho)).json();
+    assert.deepStrictEqual(info.livres, { nome: true, email: true, sigla: true });
+
+    const r = await post(s.base + caminho, { nome: 'Bia', email: 'Bia@Teste.local', sigla: 'bia', senha: 'senha-da-bia' });
+    assert.strictEqual(r.status, 200);
+    const u = (await r.json()).usuario;
+    assert.strictEqual(u.nome, 'Bia');
+    assert.strictEqual(u.email, 'bia@teste.local');
+    assert.strictEqual(u.sigla, 'BIA');
+    assert.strictEqual(u.admin, false);
+
+    const login = await post(s.base + '/api/login', { email: 'bia@teste.local', senha: 'senha-da-bia' });
+    assert.strictEqual(login.status, 200);
+  } finally { s.proc.kill(); }
+});
+
+test('convite nominal ignora e-mail do corpo; dados faltando em convite em branco dao 400', async () => {
+  const s = await subirServidor(criarBanco(), 8145, {});
+  try {
+    const admin = await entrar(s.base);
+    const nominal = await criarConvite(s.base, admin);
+    const cam = nominal.corpo.url.replace('/#/convite/', '/api/convites/');
+    const info = await (await fetch(s.base + cam)).json();
+    assert.deepStrictEqual(info.livres, { nome: false, email: false, sigla: false });
+    const r = await post(s.base + cam, { nome: 'Outro', email: 'invasor@teste.local', sigla: 'XX', senha: 'senha-do-vitor' });
+    assert.strictEqual(r.status, 200);
+    const u = (await r.json()).usuario;
+    assert.strictEqual(u.email, 'vitor@teste.local');
+    assert.strictEqual(u.nome, 'Vitor');
+    assert.strictEqual(u.sigla, 'VO');
+
+    const aberto = await criarConvite(s.base, admin, {});
+    const cam2 = aberto.corpo.url.replace('/#/convite/', '/api/convites/');
+    const sem = await post(s.base + cam2, { senha: 'senha-qualquer' });
+    assert.strictEqual(sem.status, 400);
+    const ruim = await post(s.base + cam2, { nome: 'Z', email: 'sem-arroba', sigla: 'Z', senha: 'senha-qualquer' });
+    assert.strictEqual(ruim.status, 400);
+  } finally { s.proc.kill(); }
+});
+
+test('convite em branco: e-mail ja cadastrado, senha curta e reuso', async () => {
+  const s = await subirServidor(criarBanco(), 8146, {});
+  try {
+    const admin = await entrar(s.base);
+    const criado = await criarConvite(s.base, admin, {});
+    const cam = criado.corpo.url.replace('/#/convite/', '/api/convites/');
+
+    const dup = await post(s.base + cam, { nome: 'Clone', email: 'admin@teste.local', sigla: 'CL', senha: 'senha-longa-123' });
+    assert.strictEqual(dup.status, 400);
+    const curta = await post(s.base + cam, { nome: 'Ana', email: 'ana@teste.local', sigla: 'AN', senha: '123' });
+    assert.strictEqual(curta.status, 400);
+
+    const ok = await post(s.base + cam, { nome: 'Ana', email: 'ana@teste.local', sigla: 'AN', senha: 'senha-da-ana' });
+    assert.strictEqual(ok.status, 200);
+    const de_novo = await post(s.base + cam, { nome: 'Ana', email: 'ana2@teste.local', sigla: 'AN', senha: 'senha-da-ana' });
+    assert.strictEqual(de_novo.status, 404);
+  } finally { s.proc.kill(); }
+});

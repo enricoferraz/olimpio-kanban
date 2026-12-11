@@ -179,13 +179,14 @@ function editarUsuario(id){
 // Convite: link de uso unico para a propria pessoa criar a conta e escolher a senha
 function convidarUsuario(){
   dialogoForm("Convidar usuário",[
-    {id:"nome",rotulo:"Nome",valor:"",max:120},
-    {id:"email",rotulo:"E-mail (será o login da pessoa)",tipo:"email",valor:"",max:200,auto:"off"},
-    {id:"sigla",rotulo:"Sigla (até 4 letras)",valor:"",max:4},
+    {id:"nome",rotulo:"Nome (em branco: a pessoa preenche)",valor:"",max:120},
+    {id:"email",rotulo:"E-mail, será o login (em branco: a pessoa preenche)",tipo:"email",valor:"",max:200,auto:"off"},
+    {id:"sigla",rotulo:"Sigla, até 4 letras (em branco: a pessoa preenche)",valor:"",max:4},
   ],"Gerar link",async v=>{
     const r=await apiCriarConvite({nome:v.nome,email:v.email,sigla:v.sigla});
+    const aberto=!v.nome&&!v.email&&!v.sigla;
     dialogoForm("Link do convite",[
-      {id:"link",rotulo:"Envie este link para a pessoa",valor:location.origin+r.url,max:400,dica:"Vale 7 dias e só funciona uma vez. A pessoa escolhe a senha ao abrir."},
+      {id:"link",rotulo:"Envie este link para a pessoa",valor:location.origin+r.url,max:400,dica:"Vale 7 dias e só funciona uma vez. A pessoa escolhe a senha ao abrir."+(aberto?" Atenção: este convite é aberto, então o link permite criar uma conta com os dados que a pessoa digitar.":"")},
     ],"Copiar link",async v2=>{copiarTexto(v2.link,"Link copiado");renderUsuarios();});
   });
 }

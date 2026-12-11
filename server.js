@@ -472,12 +472,21 @@ function conviteDoToken(token) {
   return c;
 }
 
-rota('POST', '/api/convites', (ctx) => {
-  const nome = txt(ctx.corpo.nome, 120, true, 'nome');
-  const email = txt(ctx.corpo.email, 200, true, 'e-mail').toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) falha(400, 'E-mail inválido.');
-  const sigla = txt(ctx.corpo.sigla, 4, true, 'sigla').toUpperCase();
+// Nome, e-mail e sigla do convite sao opcionais: vazio ('') significa "a pessoa preenche".
+// As colunas continuam NOT NULL; a string vazia faz o papel de "livre", sem mudar o schema.
+const RE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function emailDoConvite(v) {
+  const email = txt(v, 200, true, 'e-mail').toLowerCase();
+  if (!RE_EMAIL.test(email)) falha(400, 'E-mail inválido.');
   checarEmailLivre(email);
+  return email;
+}
+
+rota('POST', '/api/convites', (ctx) => {
+  const nome = txt(ctx.corpo.nome, 120, false, 'nome');
+  const emailBruto = txt(ctx.corpo.email, 200, false, 'e-mail');
+  const email = emailBruto ? emailDoConvite(emailBruto) : '';
+  const sigla = txt(ctx.corpo.sigla, 4, false, 'sigla').toUpperCase();
   const token = crypto.randomBytes(32).toString('base64url');
   const expira = new Date(Date.now() + CONVITE_DIAS * 86400 * 1000).toISOString();
   db.prepare('DELETE FROM convites WHERE expira_em <= ?').run(agora());
@@ -488,18 +497,26 @@ rota('POST', '/api/convites', (ctx) => {
 
 rota('GET', '/api/convites/:token', (ctx) => {
   const c = conviteDoToken(ctx.params.token);
-  return { nome: c.nome, email: c.email, sigla: c.sigla, expira_em: c.expira_em };
+  return {
+    nome: c.nome, email: c.email, sigla: c.sigla, expira_em: c.expira_em,
+    livres: { nome: !c.nome, email: !c.email, sigla: !c.sigla },
+  };
 }, { publica: true });
 
 rota('POST', '/api/convites/:token', (ctx) => {
   const c = conviteDoToken(ctx.params.token);
-  const senha = typeof ctx.corpo.senha === 'string' ? ctx.corpo.senha : '';
+  const corpo = ctx.corpo;
+  // valor travado no convite vence; o corpo so vale para campo livre
+  const nome = c.nome || txt(corpo.nome, 120, true, 'nome');
+  const email = c.email || emailDoConvite(corpo.email);
+  const sigla = c.sigla || txt(corpo.sigla, 4, true, 'sigla').toUpperCase();
+  const senha = typeof corpo.senha === 'string' ? corpo.senha : '';
   if (senha.length < 8) falha(400, 'A senha precisa ter pelo menos 8 caracteres.');
-  checarEmailLivre(c.email);
+  checarEmailLivre(email);
   const id = novoId();
   transacao(() => {
     db.prepare(`INSERT INTO usuarios (id, nome, email, sigla, senha_hash, admin, ativo, criado_em)
-      VALUES (?, ?, ?, ?, ?, 0, 1, ?)`).run(id, c.nome, c.email, c.sigla, hashSenha(senha), agora());
+      VALUES (?, ?, ?, ?, ?, 0, 1, ?)`).run(id, nome, email, sigla, hashSenha(senha), agora());
     db.prepare('DELETE FROM convites WHERE token_hash = ?').run(c.token_hash);
   });
   return { usuario: usuarioPublico(db.prepare('SELECT * FROM usuarios WHERE id = ?').get(id)) };

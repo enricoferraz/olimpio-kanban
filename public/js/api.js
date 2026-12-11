@@ -88,4 +88,4 @@ async function apiSalvarUsuario(u){const r=await api("PUT","/usuarios/"+encodeUR
 // Convites: link de uso unico em que a pessoa escolhe a propria senha
 const apiCriarConvite=(u)=>api("POST","/convites",u);
 const apiConviteInfo=(token)=>api("GET","/convites/"+encodeURIComponent(token));
-const apiAceitarConvite=(token,senha)=>api("POST","/convites/"+encodeURIComponent(token),{senha});
+const apiAceitarConvite=(token,dados)=>api("POST","/convites/"+encodeURIComponent(token),dados);
