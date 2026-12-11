@@ -89,3 +89,9 @@ async function apiSalvarUsuario(u){const r=await api("PUT","/usuarios/"+encodeUR
 const apiCriarConvite=(u)=>api("POST","/convites",u);
 const apiConviteInfo=(token)=>api("GET","/convites/"+encodeURIComponent(token));
 const apiAceitarConvite=(token,dados)=>api("POST","/convites/"+encodeURIComponent(token),dados);
+
+// Conexao do Claude (OAuth): consentimento e conexoes da propria pessoa
+const apiPedidoOAuth=(id)=>api("GET","/oauth/pedidos/"+encodeURIComponent(id));
+const apiResponderPedido=(id,aprovar)=>api("POST","/oauth/pedidos/"+encodeURIComponent(id),{aprovar});
+const apiConexoes=()=>api("GET","/conexoes");
+const apiRevogarConexao=(id)=>api("DELETE","/conexoes/"+encodeURIComponent(id));

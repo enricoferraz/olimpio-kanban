@@ -116,6 +116,7 @@ function toggleUserMenu(){
   const m=document.createElement("div");m.id="hd-user-menu";m.className="menu";
   m.innerHTML='<div class="menu-h">'+avatarHTML(eu.id,"hd-av hd-av-g")+'<div><b>'+escHTML(eu.nome)+'</b><small>'+escHTML(eu.email)+'</small>'+(eu.admin?'<span class="menu-perfil">Administrador</span>':'')+'</div></div>'
     +'<button class="menu-item" onclick="fecharMenusTopo();abrirMeuPerfil()">'+ic("edit")+'<span>Meu perfil e senha</span></button>'
+    +'<button class="menu-item" onclick="fecharMenusTopo();location.hash=\'#/claude\'">'+ic("link")+'<span>Conectar ao Claude</span></button>'
     +'<div class="menu-sep"></div>'
     +'<button class="menu-item menu-sair" onclick="fecharMenusTopo();sair()">'+ic("logout")+'<span>Sair</span></button>';
   wrap.appendChild(m);document.getElementById("hd-av").classList.add("on");

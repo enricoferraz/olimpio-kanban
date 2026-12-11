@@ -1,7 +1,7 @@
 // ── LOGIN, CARGA INICIAL E ROTAS ──
 
 // ── ROTAS POR HASH ──
-// #/quadro  #/lista  #/projetos  #/etiquetas  #/usuarios  #/card/ID
+// #/quadro  #/lista  #/projetos  #/etiquetas  #/usuarios  #/card/ID  #/claude  #/autorizar/ID
 // O card aberto usa replaceState (nao suja o historico); as abas usam links normais (#/...).
 let _abaAtual="quadro";
 function rotaMarcar(aba){_abaAtual=aba;}
@@ -23,6 +23,8 @@ function rotaIr(){
   else if(rota==="projetos")renderProjetos();
   else if(rota==="etiquetas")renderEtiquetas();
   else if(rota==="usuarios")renderUsuarios();
+  else if(rota==="autorizar"&&partes[1])renderAutorizar(decodeURIComponent(partes[1]));
+  else if(rota==="claude")renderClaude();
   else{viewMode="kanban";renderKanban();}
 }
 window.addEventListener("hashchange",rotaIr);
@@ -145,6 +147,34 @@ function renderConvite(){
     _cartaoConvite('<div class="lg-msg erro">'+escHTML(err.message)+'</div>'
       +'<button type="button" class="lg-entrar" onclick="irParaLogin()">Ir para o login</button>');
   });
+}
+
+// ── AUTORIZAR O CLAUDE (consentimento do OAuth; chega aqui vindo de /oauth/authorize) ──
+// Sem sessao, o login aparece antes e o hash #/autorizar/ID sobrevive ate depois de entrar.
+function renderAutorizar(id){
+  const app=document.getElementById("app");app.className="modo-login";
+  document.getElementById("modal").innerHTML="";document.getElementById("dialogo").innerHTML="";
+  const cartao=corpo=>{app.innerHTML='<div class="lg"><div class="lg-cartao"><div class="lg-marca">'+logoSVG("lg-logo")+'<b>Olimpio Kanban</b><small>Conectar ao Claude</small></div>'+corpo+'</div></div>';};
+  const falhou=m=>cartao('<div class="lg-msg erro">'+escHTML(m)+'</div><button type="button" class="lg-entrar" onclick="location.hash=\'#/quadro\'">Ir para o quadro</button>');
+  cartao('<div class="lg-msg">Carregando pedido...</div>');
+  apiPedidoOAuth(id).then(p=>{
+    cartao('<div class="lg-msg"><b>'+escHTML(p.cliente)+'</b> quer acessar o kanban em seu nome ('+escHTML(eu.nome)+').</div>'
+      +'<ul class="aut-lista"><li>Ler cards, subtarefas, comentários, projetos e sprints</li><li>Criar, editar, mover e arquivar cards</li>'
+      +'<li>Excluir cards, subtarefas e comentários</li><li>Criar e editar projetos, sprints, etiquetas e colunas</li></ul>'
+      +(p.local
+        ?'<div class="lg-msg erro">O retorno vai para um aplicativo <b>no seu computador</b> ('+escHTML(p.destino)+'), como o Claude Code. Só permita se foi você quem pediu a conexão agora.</div>'
+        :'<div class="lg-msg">Depois de permitir, você volta para <b>'+escHTML(p.destino)+'</b>.</div>')
+      +'<button type="button" class="lg-entrar" id="aut-ok">Permitir</button>'
+      +'<button type="button" class="btn aut-nao" id="aut-nao">Recusar</button>'
+      +'<p class="lg-rodape">Dá para desconectar quando quiser em "Conectar ao Claude", no menu da sua conta.</p>');
+    const responder=async aprovar=>{
+      document.getElementById("aut-ok").classList.add("carregando");document.getElementById("aut-nao").disabled=true;
+      try{const r=await apiResponderPedido(id,aprovar);location.assign(r.redirect);}
+      catch(e){falhou(e.message);}
+    };
+    document.getElementById("aut-ok").onclick=()=>responder(true);
+    document.getElementById("aut-nao").onclick=()=>responder(false);
+  }).catch(e=>falhou(e.message));
 }
 
 async function iniciar(){

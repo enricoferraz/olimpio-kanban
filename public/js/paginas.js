@@ -191,6 +191,36 @@ function convidarUsuario(){
   });
 }
 
+// ── CONECTAR AO CLAUDE (MCP com OAuth; cada pessoa conecta o proprio Claude) ──
+function renderClaude(){
+  const url=location.origin+BASE_APP+"mcp";
+  const copiavel=(id,valor,rotulo,classe)=>'<div class="cl-url"><input class="campo" id="'+id+'" readonly value="'+escHTML(valor)+'"/>'
+    +'<button class="btn '+classe+'" onclick="copiarTexto(document.getElementById(\''+id+'\').value,\''+rotulo+'\')">'+ic("copy")+' Copiar</button></div>';
+  _pagina("claude","Conectar ao Claude","O Claude passa a ler e editar o quadro em seu nome: cards, subtarefas, comentários, projetos e sprints.","",
+    '<div class="cl-bloco"><h2>Endereço do conector</h2>'+copiavel("cl-url",url,"Endereço copiado","btn-primario")+'</div>'
+    +'<div class="cl-bloco"><h2>No Claude (site, aplicativo do computador ou celular)</h2><ol class="cl-passos">'
+    +'<li>Abra <b>Configurações</b> e depois <b>Conectores</b>.</li>'
+    +'<li>Clique em <b>Adicionar conector personalizado</b>, dê um nome (por exemplo, Kanban) e cole o endereço acima.</li>'
+    +'<li>Clique em <b>Conectar</b>, entre com o seu e-mail e senha do kanban e clique em <b>Permitir</b>.</li>'
+    +'<li>Numa conversa, deixe o conector ligado e peça, por exemplo: "liste meus cards em andamento".</li></ol></div>'
+    +'<div class="cl-bloco"><h2>No Claude Code</h2>'+copiavel("cl-cmd","claude mcp add --transport http kanban "+url,"Comando copiado","")
+    +'<p class="cl-dica">Depois, dentro do Claude Code, rode <b>/mcp</b>, escolha o kanban e autentique.</p></div>'
+    +'<div class="cl-bloco"><h2>Suas conexões</h2><div id="cl-conexoes"><p class="cl-dica">Carregando...</p></div></div>');
+  apiConexoes().then(r=>{
+    const box=document.getElementById("cl-conexoes");if(!box)return;
+    if(!r.conexoes.length){box.innerHTML='<p class="cl-dica">Nenhuma conexão ativa.</p>';return;}
+    box.innerHTML='<div class="tabela-box tabela-estreita"><table class="tabela"><thead><tr><th>Aplicativo</th><th>Conectado em</th><th>Último uso</th><th></th></tr></thead><tbody>'
+      +r.conexoes.map(c=>'<tr><td>'+escHTML(c.cliente)+'</td><td>'+escHTML(fmtData(c.criado_em))+'</td><td>'+escHTML(c.ultimo_uso_em?fmtData(c.ultimo_uso_em):"nunca")+'</td>'
+        +'<td class="td-acoes"><button class="btn btn-sm" onclick="desconectarClaude(\''+c.id+'\')">Desconectar</button></td></tr>').join("")
+      +'</tbody></table></div>';
+  }).catch(e=>{const box=document.getElementById("cl-conexoes");if(box)box.innerHTML='<p class="cl-dica">'+escHTML(e.message)+'</p>';});
+}
+function desconectarClaude(id){
+  modalConfirm("Desconectar? O Claude perde o acesso ao kanban até você conectar de novo.",async()=>{
+    try{await apiRevogarConexao(id);toast("Desconectado");renderClaude();}catch(e){toast("Erro ao desconectar: "+e.message,true);}
+  },"Desconectar");
+}
+
 // ── MEU PERFIL ──
 function abrirMeuPerfil(){
   dialogoForm("Meu perfil",[
