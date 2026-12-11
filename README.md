@@ -19,6 +19,7 @@ Quadro kanban para organizar rotinas de desenvolvimento de sistemas: projetos, s
 - Visão em lista e filtros por projeto, sprint, status, etiqueta, responsável e busca por texto.
 - Página de projetos e sprints com progresso de cada sprint e atalho para ver a sprint no quadro.
 - Tema escuro e claro, link direto para card (`#/card/ID`).
+- **Conectar ao Claude**: cada pessoa liga o próprio Claude (site, aplicativo ou Claude Code) ao quadro e ele lê, cria, edita, move, arquiva e comenta em nome dela. Veja [Conectar ao Claude (MCP)](#conectar-ao-claude-mcp).
 
 ## Requisitos
 
@@ -63,6 +64,7 @@ Os testes sobem o servidor em portas 8131-8133 com um banco temporário e confer
 | `COOKIE_SEGURO` | (vazio) | `1` adiciona `Secure` ao cookie. Ligue quando o acesso for por HTTPS |
 | `TRUST_PROXY` | (vazio) | `1` faz o servidor ler o IP real do primeiro item de `X-Forwarded-For`. Ligue apenas quando houver um proxy reverso em `127.0.0.1` |
 | `SESSAO_DIAS` | `14` | Validade da sessão |
+| `URL_PUBLICA` | (vazio) | Endereço público do app, sem barra no fim (ex.: `https://advs.ia.br/kanban`). Liga a conexão do Claude (OAuth e MCP em `/mcp`); vazio deixa essas rotas desligadas |
 
 ## Publicar numa VM (Linux)
 
@@ -128,7 +130,8 @@ cd /opt/olimpio-kanban && sudo -u kanban git pull && sudo systemctl restart olim
 ## Estrutura
 
 ```
-server.js            servidor HTTP, API REST, sessão, validação e linha de comando
+server.js            servidor HTTP, API REST, sessão, validação, OAuth e MCP, linha de comando
+mcp-ferramentas.js   ferramentas que o Claude usa via MCP (só chamam as rotas da API)
 schema.sql           tabelas do SQLite (rodado a cada início, só cria o que falta)
 public/
   index.html         página única
@@ -159,7 +162,46 @@ Todas as rotas ficam em `/api`, recebem e devolvem JSON e exigem sessão (exceto
 | `PUT/DELETE /api/tarefas/:id` | Subtarefas |
 | `POST /api/comentarios` · `PUT/DELETE /api/comentarios/:id` | Comentários |
 | `POST /api/usuarios` · `PUT /api/usuarios/:id` | Usuários (só administrador) |
+| `GET/POST /api/oauth/pedidos/:id` | Consentimento do Claude: ver o pedido e permitir ou recusar (tela `#/autorizar/ID`) |
+| `GET /api/conexoes` · `DELETE /api/conexoes/:id` | Conexões do Claude da própria pessoa: listar e desconectar |
 | `POST /api/convites` · `GET/POST /api/convites/:token` | Convite: link de uso único (7 dias) em que a pessoa cria a conta e escolhe a senha. `POST /api/convites` aceita `nome`, `email` e `sigla` opcionais; `GET` devolve também `livres: {nome, email, sigla}`; `POST` aceita `{nome, email, sigla, senha}` e usa o valor do convite quando ele existe (criar é só administrador; abrir e aceitar é público). Campo livre é guardado como texto vazio, sem mudança no `schema.sql` |
+
+## Conectar ao Claude (MCP)
+
+Com `URL_PUBLICA` definida, o app vira um servidor MCP remoto em `URL_PUBLICA/mcp`, protegido por OAuth 2.1. Cada pessoa conecta o próprio Claude e tudo o que ele faz fica no nome dela (autor de comentário, `criado_por` do card), com as mesmas regras da tela.
+
+Para o usuário: menu da conta → **Conectar ao Claude**. A página mostra o endereço do conector, o passo a passo e as conexões ativas (com **Desconectar**).
+
+- **claude.ai** (site, aplicativo do computador e do celular): Configurações → Conectores → Adicionar conector personalizado → colar `URL_PUBLICA/mcp` → Conectar → entrar no kanban → Permitir.
+- **Claude Code**: `claude mcp add --transport http kanban URL_PUBLICA/mcp` e depois `/mcp` para autenticar.
+
+O que o Claude pode fazer (`mcp-ferramentas.js`): ver o quadro, buscar e ler cards; criar, editar, mover, arquivar e excluir cards; criar, editar e excluir subtarefas e comentários; criar e editar projetos, sprints, etiquetas e colunas. Usuários, convites e senhas ficam fora. Exclusões são marcadas como destrutivas, então o Claude pede confirmação antes. Projetos, sprints, etiquetas e colunas não são excluídos por ele.
+
+Como funciona:
+
+| Rota (fora de `/api`) | O que faz |
+|-----------------------|-----------|
+| `GET /.well-known/oauth-protected-resource` | Metadata do recurso (RFC 9728): `resource` = `URL_PUBLICA/mcp` |
+| `GET /.well-known/oauth-authorization-server` · `GET /.well-known/openid-configuration` | Metadata do servidor de autorização (RFC 8414), `issuer` = `URL_PUBLICA` |
+| `POST /oauth/register` | Registro dinâmico (RFC 7591). Só aceita o retorno `https://claude.ai/api/mcp/auth_callback` e loopback (`http://localhost` ou `http://127.0.0.1`, porta livre); 20 por hora por IP |
+| `GET /oauth/authorize` | Valida o pedido (PKCE S256 obrigatório) e manda a pessoa para `#/autorizar/ID` |
+| `POST /oauth/token` | `authorization_code` (código de 5 minutos e uso único) e `refresh_token` (rotação a cada uso). Acesso vale 1 hora; refresh, 30 dias |
+| `POST /mcp` | MCP Streamable HTTP sem estado (JSON-RPC, resposta em JSON). Só aceita `Authorization: Bearer`; sem token responde `401` com `WWW-Authenticate: Bearer resource_metadata=...` |
+
+No banco ficam só hashes: `oauth_clientes`, `conexoes` (uma por autorização; desconectar apaga a linha e os tokens caem junto), `oauth_codigos` e `oauth_tokens`. Desativar um usuário ou o administrador redefinir a senha dele também derruba as conexões.
+
+**Publicação em subcaminho** (ex.: `https://advs.ia.br/kanban/` com `handle_path /kanban/*` no Caddy): a metadata do servidor de autorização, pela RFC 8414, é procurada na raiz do domínio. Acrescente ao site do Caddy, antes do `handle` final:
+
+```caddyfile
+handle /.well-known/oauth-authorization-server/kanban {
+	rewrite * /.well-known/oauth-authorization-server
+	reverse_proxy 127.0.0.1:47821
+}
+handle /.well-known/oauth-protected-resource/kanban/mcp {
+	rewrite * /.well-known/oauth-protected-resource
+	reverse_proxy 127.0.0.1:47821
+}
+```
 
 ## Origem
 

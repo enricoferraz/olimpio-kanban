@@ -37,3 +37,4 @@ Para testar sem mexer no banco real: `DB_ARQUIVO=/tmp/teste.db PORTA=8091 node s
 - Cores só por variáveis `--tk-*` (bloco PALETA de `estilos.css`); o tema claro redefine a paleta em `html[data-tema="claro"]`.
 - Servidor: toda entrada passa pelos validadores (`txt`, `idValido`, `dataOuNulo`, `listaIds`, `cor`...) e todo SQL usa parâmetros (`?`). Rotas novas entram com `rota(metodo, padrao, fn, {admin|publica})`.
 - Mudança de estrutura de tabela: acrescentar ao `schema.sql` de forma que rode de novo sem erro, e registrar no README.
+- Conexão do Claude (MCP): as ferramentas ficam em `mcp-ferramentas.js` e só chamam rotas existentes via `ctx.api` (`chamarRota` no servidor), nunca SQL próprio. Rotas `publica` e `admin` ficam fora do alcance do Claude. Ferramenta nova ou mudada entra também em `test/mcp.test.js`.
